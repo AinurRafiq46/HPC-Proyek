@@ -1,14 +1,15 @@
 #include <iostream>
 #include <vector>
 #include <chrono>
+#include <iomanip>
 
 using namespace std;
 
 int main() {
-    const int N = 200000000; // 200 Juta data
+    const int N = 200000000; // 200 Juta data (f64 / double)
     
-    // Alokasi memori raksasa
-    vector<int> A(N, 1), B(N, 2), C(N, 0);
+    // Alokasi memori
+    vector<double> A(N, 1.0), B(N, 2.0), C(N, 0.0);
 
     auto start = chrono::high_resolution_clock::now();
 
@@ -18,6 +19,17 @@ int main() {
 
     auto end = chrono::high_resolution_clock::now();
     chrono::duration<double, std::milli> duration = end - start;
+
+    // Hitung checksum untuk mencegah compiler mengabaikan komputasi
+    double checksum = 0.0;
+    for (int i = 0; i < N; ++i) {
+        checksum += C[i];
+    }
+
     cout << "Waktu Vektor (Sekuensial C++): " << duration.count() << " ms\n";
+    cout << fixed << setprecision(1);
+    cout << "Checksum: " << checksum << "\n";
+    cout << "[HASIL] Program: Vektor | Tipe: Sekuensial C++ | N: " << N 
+         << " | Waktu: " << duration.count() << " ms | Checksum: " << checksum << "\n";
     return 0;
 }

@@ -1,11 +1,12 @@
+use std::hint::black_box;
 use std::time::Instant;
 
 fn main() {
     let n = 200_000_000;
-    
-    let a = vec![1u32; n];
-    let b = vec![2u32; n];
-    let mut c = vec![0u32; n];
+
+    let a = vec![1.0f64; n];
+    let b = vec![2.0f64; n];
+    let mut c = vec![0.0f64; n];
 
     let start = Instant::now();
 
@@ -13,5 +14,21 @@ fn main() {
         c[i] = a[i] + b[i];
     }
 
-    println!("Waktu Vektor (Sekuensial Rust): {:?}", start.elapsed());
+    let elapsed = start.elapsed();
+    black_box(&c);
+
+    // Hitung checksum untuk mencegah Dead Code Elimination (DCE)
+    let mut checksum = 0.0f64;
+    for &val in c.iter() {
+        checksum += val;
+    }
+    black_box(checksum);
+
+    let ms = elapsed.as_secs_f64() * 1000.0;
+    println!("Waktu Vektor (Sekuensial Rust): {:.2} ms", ms);
+    println!("Checksum: {:.1}", checksum);
+    println!(
+        "[HASIL] Program: Vektor | Tipe: Sekuensial Rust | N: {} | Waktu: {:.3} ms | Checksum: {:.1}",
+        n, ms, checksum
+    );
 }

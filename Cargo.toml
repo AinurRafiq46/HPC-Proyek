@@ -5,3 +5,5 @@ edition = "2024"
 
 [dependencies]
 mpi = "0.7.0"
+libffi-sys = { version = "2.3.0", features = ["system"] }
+
