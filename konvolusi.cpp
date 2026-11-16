@@ -3,6 +3,12 @@
 #include <chrono>
 #include <iomanip>
 
+#if defined(__AVX2__)
+#include <immintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 using namespace std;
 
 // Kernel Gaussian / Binomial 5x5 ternormalisasi
@@ -14,21 +20,131 @@ const double KERNEL[5][5] = {
     {1.0 / 256.0,  4.0 / 256.0,  6.0 / 256.0,  4.0 / 256.0, 1.0 / 256.0}
 };
 
-int main() {
-    const int N = 4096;
-    vector<double> input(N * N);
-    vector<double> output(N * N, 0.0);
-
-    // Inisialisasi data input secara deterministik
+void conv_2d_compute(const double* input, double* output, int N) {
+    const int R = 2;
+#if defined(EXPLICIT_SIMD) && defined(__AVX2__)
     for (int i = 0; i < N; ++i) {
-        for (int j = 0; j < N; ++j) {
-            input[i * N + j] = ((i + j) % 10) * 1.0;
+        // Boundary left [0, R)
+        for (int j = 0; j < R; ++j) {
+            double sum = 0.0;
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni = i + ki;
+                if (ni < 0 || ni >= N) continue;
+                for (int kj = -R; kj <= R; ++kj) {
+                    int nj = j + kj;
+                    if (nj >= 0 && nj < N) {
+                        sum += input[ni * N + nj] * KERNEL[ki + R][kj + R];
+                    }
+                }
+            }
+            output[i * N + j] = sum;
+        }
+
+        // Vectorized bulk [R, N - R] (AVX2: 4 doubles)
+        int j = R;
+        for (; j <= N - R - 4; j += 4) {
+            __m256d acc = _mm256_setzero_pd();
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni = i + ki;
+                if (ni < 0 || ni >= N) continue;
+                for (int kj = -R; kj <= R; ++kj) {
+                    __m256d w = _mm256_set1_pd(KERNEL[ki + R][kj + R]);
+                    __m256d val = _mm256_loadu_pd(&input[ni * N + j + kj]);
+                    acc = _mm256_fmadd_pd(w, val, acc);
+                }
+            }
+            _mm256_storeu_pd(&output[i * N + j], acc);
+        }
+        for (; j < N - R; ++j) {
+            double sum = 0.0;
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni = i + ki;
+                if (ni < 0 || ni >= N) continue;
+                for (int kj = -R; kj <= R; ++kj) {
+                    sum += input[ni * N + j + kj] * KERNEL[ki + R][kj + R];
+                }
+            }
+            output[i * N + j] = sum;
+        }
+
+        // Boundary right [N - R, N)
+        for (j = N - R; j < N; ++j) {
+            double sum = 0.0;
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni = i + ki;
+                if (ni < 0 || ni >= N) continue;
+                for (int kj = -R; kj <= R; ++kj) {
+                    int nj = j + kj;
+                    if (nj >= 0 && nj < N) {
+                        sum += input[ni * N + nj] * KERNEL[ki + R][kj + R];
+                    }
+                }
+            }
+            output[i * N + j] = sum;
         }
     }
+#elif defined(EXPLICIT_SIMD) && defined(__ARM_NEON)
+    for (int i = 0; i < N; ++i) {
+        // Boundary left [0, R)
+        for (int j = 0; j < R; ++j) {
+            double sum = 0.0;
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni = i + ki;
+                if (ni < 0 || ni >= N) continue;
+                for (int kj = -R; kj <= R; ++kj) {
+                    int nj = j + kj;
+                    if (nj >= 0 && nj < N) {
+                        sum += input[ni * N + nj] * KERNEL[ki + R][kj + R];
+                    }
+                }
+            }
+            output[i * N + j] = sum;
+        }
 
-    auto start = chrono::high_resolution_clock::now();
+        // Vectorized bulk [R, N - R] (NEON: 2 doubles)
+        int j = R;
+        for (; j <= N - R - 2; j += 2) {
+            float64x2_t acc = vdupq_n_f64(0.0);
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni = i + ki;
+                if (ni < 0 || ni >= N) continue;
+                for (int kj = -R; kj <= R; ++kj) {
+                    float64x2_t w = vdupq_n_f64(KERNEL[ki + R][kj + R]);
+                    float64x2_t val = vld1q_f64(&input[ni * N + j + kj]);
+                    acc = vfmaq_f64(acc, w, val);
+                }
+            }
+            vst1q_f64(&output[i * N + j], acc);
+        }
+        for (; j < N - R; ++j) {
+            double sum = 0.0;
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni = i + ki;
+                if (ni < 0 || ni >= N) continue;
+                for (int kj = -R; kj <= R; ++kj) {
+                    sum += input[ni * N + j + kj] * KERNEL[ki + R][kj + R];
+                }
+            }
+            output[i * N + j] = sum;
+        }
 
-    // Komputasi Konvolusi 2D dengan Zero-Padding (Radius R = 2)
+        // Boundary right [N - R, N)
+        for (j = N - R; j < N; ++j) {
+            double sum = 0.0;
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni = i + ki;
+                if (ni < 0 || ni >= N) continue;
+                for (int kj = -R; kj <= R; ++kj) {
+                    int nj = j + kj;
+                    if (nj >= 0 && nj < N) {
+                        sum += input[ni * N + nj] * KERNEL[ki + R][kj + R];
+                    }
+                }
+            }
+            output[i * N + j] = sum;
+        }
+    }
+#else
     for (int i = 0; i < N; ++i) {
         for (int j = 0; j < N; ++j) {
             double sum = 0.0;
@@ -44,11 +160,27 @@ int main() {
             output[i * N + j] = sum;
         }
     }
+#endif
+}
+
+int main() {
+    const int N = 4096;
+    vector<double> input(N * N);
+    vector<double> output(N * N, 0.0);
+
+    for (int i = 0; i < N; ++i) {
+        for (int j = 0; j < N; ++j) {
+            input[i * N + j] = ((i + j) % 10) * 1.0;
+        }
+    }
+
+    auto start = chrono::high_resolution_clock::now();
+
+    conv_2d_compute(input.data(), output.data(), N);
 
     auto end = chrono::high_resolution_clock::now();
     chrono::duration<double, std::milli> duration = end - start;
 
-    // Hitung Checksum deterministik
     double checksum = 0.0;
     for (int i = 0; i < N * N; ++i) {
         checksum += output[i];

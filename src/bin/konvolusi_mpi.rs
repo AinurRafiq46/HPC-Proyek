@@ -79,7 +79,7 @@ fn main() {
         root.scatter_varcount_into(&mut local_with_halo[r * n..(local_rows + r) * n]);
     }
 
-    // 2. Pertukaran baris batas (Halo Exchange) Non-Blocking dengan split_at_mut & mpi::request::scope
+    // 2. Pertukaran baris batas (Halo Exchange) Non-Blocking
     let (top_halo, rest) = local_with_halo.split_at_mut(r * n);
     let (inner_data, bottom_halo) = rest.split_at_mut(local_rows * n);
 
@@ -106,21 +106,79 @@ fn main() {
     });
 
     // 3. Komputasi Konvolusi 2D pada data lokal
-    for r_idx in 0..local_rows {
-        let i_halo = r_idx + r;
-        for j in 0..n {
-            let mut sum = 0.0f64;
+    #[cfg(feature = "explicitsimd")]
+    {
+        for r_idx in 0..local_rows {
+            let i_halo = r_idx + r;
+            let (_, out_rest) = local_out.split_at_mut(r_idx * n);
+            let out_row = &mut out_rest[0..n];
+
+            // Left boundary
+            for j in 0..r {
+                let mut sum = 0.0f64;
+                for ki in -(r as isize)..=(r as isize) {
+                    let ni_halo = (i_halo as isize + ki) as usize;
+                    for kj in -(r as isize)..=(r as isize) {
+                        let nj = j as isize + kj;
+                        if nj >= 0 && nj < n as isize {
+                            sum += local_with_halo[ni_halo * n + nj as usize]
+                                * KERNEL[(ki + r as isize) as usize][(kj + r as isize) as usize];
+                        }
+                    }
+                }
+                out_row[j] = sum;
+            }
+
+            // Bulk vectorized inner region
             for ki in -(r as isize)..=(r as isize) {
                 let ni_halo = (i_halo as isize + ki) as usize;
+                let in_row = &local_with_halo[ni_halo * n..(ni_halo + 1) * n];
                 for kj in -(r as isize)..=(r as isize) {
-                    let nj = j as isize + kj;
-                    if nj >= 0 && nj < n as isize {
-                        sum += local_with_halo[ni_halo * n + nj as usize]
-                            * KERNEL[(ki + r as isize) as usize][(kj + r as isize) as usize];
+                    let w = KERNEL[(ki + r as isize) as usize][(kj + r as isize) as usize];
+                    let in_slice = &in_row[(r as isize + kj) as usize..(n as isize - r as isize + kj) as usize];
+                    let out_slice = &mut out_row[r..n - r];
+                    for (dst, &src) in out_slice.iter_mut().zip(in_slice.iter()) {
+                        *dst += src * w;
                     }
                 }
             }
-            local_out[r_idx * n + j] = sum;
+
+            // Right boundary
+            for j in n - r..n {
+                let mut sum = 0.0f64;
+                for ki in -(r as isize)..=(r as isize) {
+                    let ni_halo = (i_halo as isize + ki) as usize;
+                    for kj in -(r as isize)..=(r as isize) {
+                        let nj = j as isize + kj;
+                        if nj >= 0 && nj < n as isize {
+                            sum += local_with_halo[ni_halo * n + nj as usize]
+                                * KERNEL[(ki + r as isize) as usize][(kj + r as isize) as usize];
+                        }
+                    }
+                }
+                out_row[j] = sum;
+            }
+        }
+    }
+
+    #[cfg(not(feature = "explicitsimd"))]
+    {
+        for r_idx in 0..local_rows {
+            let i_halo = r_idx + r;
+            for j in 0..n {
+                let mut sum = 0.0f64;
+                for ki in -(r as isize)..=(r as isize) {
+                    let ni_halo = (i_halo as isize + ki) as usize;
+                    for kj in -(r as isize)..=(r as isize) {
+                        let nj = j as isize + kj;
+                        if nj >= 0 && nj < n as isize {
+                            sum += local_with_halo[ni_halo * n + nj as usize]
+                                * KERNEL[(ki + r as isize) as usize][(kj + r as isize) as usize];
+                        }
+                    }
+                }
+                local_out[r_idx * n + j] = sum;
+            }
         }
     }
     black_box(&local_out);

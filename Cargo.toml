@@ -7,6 +7,10 @@ edition = "2024"
 mpi = "0.7.0"
 libffi-sys = { version = "2.3.0", features = ["system"] }
 
+[features]
+default = []
+explicitsimd = []
+
 [[bin]]
 name = "matriks"
 path = "src/bin/matriks.rs"

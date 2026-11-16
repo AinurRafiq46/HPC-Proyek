@@ -4,6 +4,12 @@
 #include <iomanip>
 #include <mpi.h>
 
+#if defined(__AVX2__)
+#include <immintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 using namespace std;
 
 // Kernel Gaussian / Binomial 5x5 ternormalisasi
@@ -15,6 +21,136 @@ const double KERNEL[5][5] = {
     {1.0 / 256.0,  4.0 / 256.0,  6.0 / 256.0,  4.0 / 256.0, 1.0 / 256.0}
 };
 
+void conv_2d_local_compute(const double* local_with_halo, double* local_out, int local_rows, int N) {
+    const int R = 2;
+#if defined(EXPLICIT_SIMD) && defined(__AVX2__)
+    for (int r = 0; r < local_rows; ++r) {
+        int i_halo = r + R;
+        for (int j = 0; j < R; ++j) {
+            double sum = 0.0;
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni_halo = i_halo + ki;
+                for (int kj = -R; kj <= R; ++kj) {
+                    int nj = j + kj;
+                    if (nj >= 0 && nj < N) {
+                        sum += local_with_halo[ni_halo * N + nj] * KERNEL[ki + R][kj + R];
+                    }
+                }
+            }
+            local_out[r * N + j] = sum;
+        }
+
+        int j = R;
+        for (; j <= N - R - 4; j += 4) {
+            __m256d acc = _mm256_setzero_pd();
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni_halo = i_halo + ki;
+                for (int kj = -R; kj <= R; ++kj) {
+                    __m256d w = _mm256_set1_pd(KERNEL[ki + R][kj + R]);
+                    __m256d val = _mm256_loadu_pd(&local_with_halo[ni_halo * N + j + kj]);
+                    acc = _mm256_fmadd_pd(w, val, acc);
+                }
+            }
+            _mm256_storeu_pd(&local_out[r * N + j], acc);
+        }
+        for (; j < N - R; ++j) {
+            double sum = 0.0;
+            for (int ki = -R; ki <= R; ++ki) {
+                for (int kj = -R; kj <= R; ++kj) {
+                    sum += local_with_halo[(i_halo + ki) * N + j + kj] * KERNEL[ki + R][kj + R];
+                }
+            }
+            local_out[r * N + j] = sum;
+        }
+
+        for (j = N - R; j < N; ++j) {
+            double sum = 0.0;
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni_halo = i_halo + ki;
+                for (int kj = -R; kj <= R; ++kj) {
+                    int nj = j + kj;
+                    if (nj >= 0 && nj < N) {
+                        sum += local_with_halo[ni_halo * N + nj] * KERNEL[ki + R][kj + R];
+                    }
+                }
+            }
+            local_out[r * N + j] = sum;
+        }
+    }
+#elif defined(EXPLICIT_SIMD) && defined(__ARM_NEON)
+    for (int r = 0; r < local_rows; ++r) {
+        int i_halo = r + R;
+        for (int j = 0; j < R; ++j) {
+            double sum = 0.0;
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni_halo = i_halo + ki;
+                for (int kj = -R; kj <= R; ++kj) {
+                    int nj = j + kj;
+                    if (nj >= 0 && nj < N) {
+                        sum += local_with_halo[ni_halo * N + nj] * KERNEL[ki + R][kj + R];
+                    }
+                }
+            }
+            local_out[r * N + j] = sum;
+        }
+
+        int j = R;
+        for (; j <= N - R - 2; j += 2) {
+            float64x2_t acc = vdupq_n_f64(0.0);
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni_halo = i_halo + ki;
+                for (int kj = -R; kj <= R; ++kj) {
+                    float64x2_t w = vdupq_n_f64(KERNEL[ki + R][kj + R]);
+                    float64x2_t val = vld1q_f64(&local_with_halo[ni_halo * N + j + kj]);
+                    acc = vfmaq_f64(acc, w, val);
+                }
+            }
+            vst1q_f64(&local_out[r * N + j], acc);
+        }
+        for (; j < N - R; ++j) {
+            double sum = 0.0;
+            for (int ki = -R; ki <= R; ++ki) {
+                for (int kj = -R; kj <= R; ++kj) {
+                    sum += local_with_halo[(i_halo + ki) * N + j + kj] * KERNEL[ki + R][kj + R];
+                }
+            }
+            local_out[r * N + j] = sum;
+        }
+
+        for (j = N - R; j < N; ++j) {
+            double sum = 0.0;
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni_halo = i_halo + ki;
+                for (int kj = -R; kj <= R; ++kj) {
+                    int nj = j + kj;
+                    if (nj >= 0 && nj < N) {
+                        sum += local_with_halo[ni_halo * N + nj] * KERNEL[ki + R][kj + R];
+                    }
+                }
+            }
+            local_out[r * N + j] = sum;
+        }
+    }
+#else
+    for (int r = 0; r < local_rows; ++r) {
+        int i_halo = r + R;
+        for (int j = 0; j < N; ++j) {
+            double sum = 0.0;
+            for (int ki = -R; ki <= R; ++ki) {
+                int ni_halo = i_halo + ki;
+                for (int kj = -R; kj <= R; ++kj) {
+                    int nj = j + kj;
+                    if (nj >= 0 && nj < N) {
+                        sum += local_with_halo[ni_halo * N + nj] * KERNEL[ki + R][kj + R];
+                    }
+                }
+            }
+            local_out[r * N + j] = sum;
+        }
+    }
+#endif
+}
+
 int main(int argc, char** argv) {
     MPI_Init(&argc, &argv);
     int rank, size;
@@ -22,9 +158,8 @@ int main(int argc, char** argv) {
     MPI_Comm_size(MPI_COMM_WORLD, &size);
 
     const int N = 4096;
-    const int R = 2; // Radius halo = 2 baris (kernel 5x5)
+    const int R = 2;
 
-    // Distribusi baris dinamis untuk mendukung berapapun jumlah proses p
     vector<int> row_counts(size);
     vector<int> row_displs(size);
     vector<int> sendcounts(size);
@@ -55,18 +190,15 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Alokasi buffer lokal dengan penambahan halo baris atas dan bawah (total local_rows + 2*R)
     vector<double> local_with_halo((local_rows + 2 * R) * N, 0.0);
     vector<double> local_out(local_rows * N, 0.0);
 
     MPI_Barrier(MPI_COMM_WORLD);
     auto start = chrono::high_resolution_clock::now();
 
-    // 1. Distribusi baris input ke tiap prosesor (disimpan mulai offset R*N)
     MPI_Scatterv(rank == 0 ? input.data() : nullptr, sendcounts.data(), displs.data(), MPI_DOUBLE,
                  &local_with_halo[R * N], local_rows * N, MPI_DOUBLE, 0, MPI_COMM_WORLD);
 
-    // 2. Pertukaran baris batas (Halo/Ghost Rows) secara Non-Blocking (MPI_Isend & MPI_Irecv)
     int top_rank = (rank > 0) ? rank - 1 : MPI_PROC_NULL;
     int bottom_rank = (rank < size - 1) ? rank + 1 : MPI_PROC_NULL;
 
@@ -74,35 +206,16 @@ int main(int argc, char** argv) {
     const int TAG_DOWN = 102;
     MPI_Request reqs[4];
 
-    // Kirim baris atas ke top neighbor, terima ke ghost bawah neighbor
     MPI_Isend(&local_with_halo[R * N], R * N, MPI_DOUBLE, top_rank, TAG_UP, MPI_COMM_WORLD, &reqs[0]);
     MPI_Irecv(&local_with_halo[0],     R * N, MPI_DOUBLE, top_rank, TAG_DOWN, MPI_COMM_WORLD, &reqs[1]);
 
-    // Kirim baris bawah ke bottom neighbor, terima ke ghost atas neighbor
     MPI_Isend(&local_with_halo[local_rows * N], R * N, MPI_DOUBLE, bottom_rank, TAG_DOWN, MPI_COMM_WORLD, &reqs[2]);
     MPI_Irecv(&local_with_halo[(local_rows + R) * N], R * N, MPI_DOUBLE, bottom_rank, TAG_UP, MPI_COMM_WORLD, &reqs[3]);
 
     MPI_Waitall(4, reqs, MPI_STATUSES_IGNORE);
 
-    // 3. Komputasi Konvolusi 2D pada data lokal
-    for (int r = 0; r < local_rows; ++r) {
-        int i_halo = r + R;
-        for (int j = 0; j < N; ++j) {
-            double sum = 0.0;
-            for (int ki = -R; ki <= R; ++ki) {
-                int ni_halo = i_halo + ki;
-                for (int kj = -R; kj <= R; ++kj) {
-                    int nj = j + kj;
-                    if (nj >= 0 && nj < N) {
-                        sum += local_with_halo[ni_halo * N + nj] * KERNEL[ki + R][kj + R];
-                    }
-                }
-            }
-            local_out[r * N + j] = sum;
-        }
-    }
+    conv_2d_local_compute(local_with_halo.data(), local_out.data(), local_rows, N);
 
-    // 4. Kumpulkan kembali hasil konvolusi dari tiap proses menggunakan MPI_Gatherv
     MPI_Gatherv(local_out.data(), local_rows * N, MPI_DOUBLE,
                 rank == 0 ? output.data() : nullptr, sendcounts.data(), displs.data(), MPI_DOUBLE,
                 0, MPI_COMM_WORLD);
