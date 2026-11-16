@@ -7,3 +7,26 @@ edition = "2024"
 mpi = "0.7.0"
 libffi-sys = { version = "2.3.0", features = ["system"] }
 
+[[bin]]
+name = "matriks"
+path = "src/bin/matriks.rs"
+
+[[bin]]
+name = "matriks_mpi"
+path = "src/bin/matriks_mpi.rs"
+
+[[bin]]
+name = "vektor"
+path = "src/bin/vektor.rs"
+
+[[bin]]
+name = "vektor_mpi"
+path = "src/bin/vektor_mpi.rs"
+
+[[bin]]
+name = "konvolusi"
+path = "src/bin/konvolusi.rs"
+
+[[bin]]
+name = "konvolusi_mpi"
+path = "src/bin/konvolusi_mpi.rs"
