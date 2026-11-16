@@ -1,0 +1,26 @@
+================================================================================
+                    SISTEM & PERANGKAT KERAS BENCHMARK HPC
+================================================================================
+Tanggal Audit       : Mon Nov 16 17:19:43 WIB 2026
+Hostname            : Rynads-MacBook.local
+Sistem Operasi      : Darwin 27.2.0 (arm64)
+Versi Kernel        : Darwin Kernel Version 27.2.0: Wed Oct 14 23:48:16 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T8112
+Model CPU           : Apple M2
+Physical Core       : 8
+Logical Thread      : 8
+Kapasitas RAM       : 16 GB
+Instruksi SIMD      : hw.optional.arm.AdvSIMD: 1
+hw.optional.arm.AdvSIMD_HPFPCvt: 1
+hw.optional.neon: 1
+hw.optional.neon_hpfp: 1
+hw.optional.neon_fp16: 1
+
+--- Perangkat Lunak Compiler & MPI ---
+OpenMPI Versi       : mpirun (Open MPI) 5.0.11
+C++ Compiler        : Apple clang version 21.0.0 (clang-2100.4.1.1)
+Rust Compiler       : rustc 1.100.0 (0ef1bc386 2026-11-09) (Homebrew)
+Cargo Versi         : cargo 1.100.0 (3acc79c0c 2026-11-05) (Homebrew)
+Python Versi        : Python 3.11.18
+Pandas Versi        : 3.1.1
+Matplotlib Versi    : 3.11.2
+================================================================================
