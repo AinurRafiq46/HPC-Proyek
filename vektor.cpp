@@ -2,11 +2,12 @@
 #include <vector>
 #include <chrono>
 #include <iomanip>
+#include <cstdlib>
 
 using namespace std;
 
-int main() {
-    const int N = 200000000; // 200 Juta data (f64 / double)
+int main(int argc, char** argv) {
+    const int N = (argc > 1) ? atoi(argv[1]) : 200000000; // 200 Juta data (f64 / double)
     
     // Alokasi memori
     vector<double> A(N, 1.0), B(N, 2.0), C(N, 0.0);
@@ -30,6 +31,7 @@ int main() {
     cout << fixed << setprecision(1);
     cout << "Checksum: " << checksum << "\n";
     cout << "[HASIL] Program: Vektor | Tipe: Sekuensial C++ | N: " << N 
-         << " | Waktu: " << duration.count() << " ms | Checksum: " << checksum << "\n";
+         << " | Waktu: " << duration.count() << " ms | Comm: 0.0 ms | Compute: " << duration.count()
+         << " ms | Checksum: " << checksum << "\n";
     return 0;
 }

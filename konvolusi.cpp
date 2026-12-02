@@ -2,6 +2,7 @@
 #include <vector>
 #include <chrono>
 #include <iomanip>
+#include <cstdlib>
 
 #if defined(__AVX2__)
 #include <immintrin.h>
@@ -20,7 +21,7 @@ const double KERNEL[5][5] = {
     {1.0 / 256.0,  4.0 / 256.0,  6.0 / 256.0,  4.0 / 256.0, 1.0 / 256.0}
 };
 
-void conv_2d_compute(const double* input, double* output, int N) {
+void conv_2d_compute(const double* __restrict__ input, double* __restrict__ output, int N) {
     const int R = 2;
 #if defined(EXPLICIT_SIMD) && defined(__AVX2__)
     for (int i = 0; i < N; ++i) {
@@ -163,14 +164,16 @@ void conv_2d_compute(const double* input, double* output, int N) {
 #endif
 }
 
-int main() {
-    const int N = 4096;
-    vector<double> input(N * N);
-    vector<double> output(N * N, 0.0);
+int main(int argc, char** argv) {
+    const int N = (argc > 1) ? atoi(argv[1]) : 8192;
+    const size_t total_elems = static_cast<size_t>(N) * N;
+    vector<double> input(total_elems);
+    vector<double> output(total_elems, 0.0);
 
     for (int i = 0; i < N; ++i) {
+        const size_t row_off = static_cast<size_t>(i) * N;
         for (int j = 0; j < N; ++j) {
-            input[i * N + j] = ((i + j) % 10) * 1.0;
+            input[row_off + j] = ((i + j) % 10) * 1.0;
         }
     }
 
@@ -182,7 +185,7 @@ int main() {
     chrono::duration<double, std::milli> duration = end - start;
 
     double checksum = 0.0;
-    for (int i = 0; i < N * N; ++i) {
+    for (size_t i = 0; i < total_elems; ++i) {
         checksum += output[i];
     }
 
@@ -190,7 +193,8 @@ int main() {
     cout << fixed << setprecision(6);
     cout << "Checksum: " << checksum << "\n";
     cout << "[HASIL] Program: Konvolusi | Tipe: Sekuensial C++ | N: " << N
-         << " | Waktu: " << duration.count() << " ms | Checksum: " << checksum << "\n";
+         << " | Waktu: " << duration.count() << " ms | Comm: 0.0 ms | Compute: " << duration.count()
+         << " ms | Checksum: " << checksum << "\n";
 
     return 0;
 }

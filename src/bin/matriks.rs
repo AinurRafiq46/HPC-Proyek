@@ -1,8 +1,13 @@
 use std::hint::black_box;
 use std::time::Instant;
 
+const BLOCK_SIZE: usize = 64;
+
 fn main() {
-    let n = 2048;
+    let n: usize = std::env::args()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(4096);
 
     let a = vec![1.0f64; n * n];
     let b = vec![2.0f64; n * n];
@@ -12,15 +17,24 @@ fn main() {
 
     #[cfg(feature = "explicitsimd")]
     {
-        // Slice-zip vectorized loop: menghilangkan bounds-check dan mengaktifkan auto-vectorization optimal
-        for i in 0..n {
-            let (_, c_rest) = c.split_at_mut(i * n);
-            let c_row = &mut c_rest[0..n];
-            for k in 0..n {
-                let r = a[i * n + k];
-                let b_row = &b[k * n..(k + 1) * n];
-                for (c_elem, &b_elem) in c_row.iter_mut().zip(b_row.iter()) {
-                    *c_elem += r * b_elem;
+        // Cache-tiled slice-zip vectorized loop
+        for ii in (0..n).step_by(BLOCK_SIZE) {
+            let i_end = (ii + BLOCK_SIZE).min(n);
+            for kk in (0..n).step_by(BLOCK_SIZE) {
+                let k_end = (kk + BLOCK_SIZE).min(n);
+                for jj in (0..n).step_by(BLOCK_SIZE) {
+                    let j_end = (jj + BLOCK_SIZE).min(n);
+                    for i in ii..i_end {
+                        let (_, c_rest) = c.split_at_mut(i * n);
+                        let c_tile = &mut c_rest[jj..j_end];
+                        for k in kk..k_end {
+                            let r = a[i * n + k];
+                            let b_tile = &b[k * n + jj..k * n + j_end];
+                            for (c_elem, &b_elem) in c_tile.iter_mut().zip(b_tile.iter()) {
+                                *c_elem += r * b_elem;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -28,12 +42,21 @@ fn main() {
 
     #[cfg(not(feature = "explicitsimd"))]
     {
-        // Loop i-k-j standar
-        for i in 0..n {
-            for k in 0..n {
-                let r = a[i * n + k];
-                for j in 0..n {
-                    c[i * n + j] += r * b[k * n + j];
+        // Cache-tiled loop i-k-j standar
+        for ii in (0..n).step_by(BLOCK_SIZE) {
+            let i_end = (ii + BLOCK_SIZE).min(n);
+            for kk in (0..n).step_by(BLOCK_SIZE) {
+                let k_end = (kk + BLOCK_SIZE).min(n);
+                for jj in (0..n).step_by(BLOCK_SIZE) {
+                    let j_end = (jj + BLOCK_SIZE).min(n);
+                    for i in ii..i_end {
+                        for k in kk..k_end {
+                            let r = a[i * n + k];
+                            for j in jj..j_end {
+                                c[i * n + j] += r * b[k * n + j];
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -52,7 +75,7 @@ fn main() {
     println!("Waktu Matriks (Sekuensial Rust): {:.2} ms", ms);
     println!("Checksum: {:.1}", checksum);
     println!(
-        "[HASIL] Program: Matriks | Tipe: Sekuensial Rust | N: {} | Waktu: {:.3} ms | Checksum: {:.1}",
-        n, ms, checksum
+        "[HASIL] Program: Matriks | Tipe: Sekuensial Rust | N: {} | Waktu: {:.3} ms | Comm: 0.000 ms | Compute: {:.3} ms | Checksum: {:.1}",
+        n, ms, ms, checksum
     );
 }

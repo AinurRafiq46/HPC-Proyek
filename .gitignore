@@ -39,3 +39,6 @@ __pycache__/
 *~
 .vscode/
 .idea/
+
+# Python venv
+.venv

@@ -2,6 +2,7 @@
 #include <vector>
 #include <chrono>
 #include <iomanip>
+#include <cstdlib>
 #include <mpi.h>
 
 #if defined(__AVX2__)
@@ -21,7 +22,7 @@ const double KERNEL[5][5] = {
     {1.0 / 256.0,  4.0 / 256.0,  6.0 / 256.0,  4.0 / 256.0, 1.0 / 256.0}
 };
 
-void conv_2d_local_compute(const double* local_with_halo, double* local_out, int local_rows, int N) {
+void conv_2d_local_compute(const double* __restrict__ local_with_halo, double* __restrict__ local_out, int local_rows, int N) {
     const int R = 2;
 #if defined(EXPLICIT_SIMD) && defined(__AVX2__)
     for (int r = 0; r < local_rows; ++r) {
@@ -157,7 +158,8 @@ int main(int argc, char** argv) {
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &size);
 
-    const int N = 4096;
+    const int N = (argc > 1) ? atoi(argv[1]) : 8192;
+    const size_t total_elems = static_cast<size_t>(N) * N;
     const int R = 2;
 
     vector<int> row_counts(size);
@@ -181,23 +183,24 @@ int main(int argc, char** argv) {
 
     vector<double> input, output;
     if (rank == 0) {
-        input.resize(N * N);
-        output.resize(N * N, 0.0);
+        input.resize(total_elems);
+        output.resize(total_elems, 0.0);
         for (int i = 0; i < N; ++i) {
+            const size_t row_off = static_cast<size_t>(i) * N;
             for (int j = 0; j < N; ++j) {
-                input[i * N + j] = ((i + j) % 10) * 1.0;
+                input[row_off + j] = ((i + j) % 10) * 1.0;
             }
         }
     }
 
-    vector<double> local_with_halo((local_rows + 2 * R) * N, 0.0);
-    vector<double> local_out(local_rows * N, 0.0);
+    vector<double> local_with_halo(static_cast<size_t>(local_rows + 2 * R) * N, 0.0);
+    vector<double> local_out(static_cast<size_t>(local_rows) * N, 0.0);
 
     MPI_Barrier(MPI_COMM_WORLD);
-    auto start = chrono::high_resolution_clock::now();
+    auto t_start = chrono::high_resolution_clock::now();
 
     MPI_Scatterv(rank == 0 ? input.data() : nullptr, sendcounts.data(), displs.data(), MPI_DOUBLE,
-                 &local_with_halo[R * N], local_rows * N, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+                 &local_with_halo[static_cast<size_t>(R) * N], local_rows * N, MPI_DOUBLE, 0, MPI_COMM_WORLD);
 
     int top_rank = (rank > 0) ? rank - 1 : MPI_PROC_NULL;
     int bottom_rank = (rank < size - 1) ? rank + 1 : MPI_PROC_NULL;
@@ -206,34 +209,44 @@ int main(int argc, char** argv) {
     const int TAG_DOWN = 102;
     MPI_Request reqs[4];
 
-    MPI_Isend(&local_with_halo[R * N], R * N, MPI_DOUBLE, top_rank, TAG_UP, MPI_COMM_WORLD, &reqs[0]);
+    MPI_Isend(&local_with_halo[static_cast<size_t>(R) * N], R * N, MPI_DOUBLE, top_rank, TAG_UP, MPI_COMM_WORLD, &reqs[0]);
     MPI_Irecv(&local_with_halo[0],     R * N, MPI_DOUBLE, top_rank, TAG_DOWN, MPI_COMM_WORLD, &reqs[1]);
 
-    MPI_Isend(&local_with_halo[local_rows * N], R * N, MPI_DOUBLE, bottom_rank, TAG_DOWN, MPI_COMM_WORLD, &reqs[2]);
-    MPI_Irecv(&local_with_halo[(local_rows + R) * N], R * N, MPI_DOUBLE, bottom_rank, TAG_UP, MPI_COMM_WORLD, &reqs[3]);
+    MPI_Isend(&local_with_halo[static_cast<size_t>(local_rows) * N], R * N, MPI_DOUBLE, bottom_rank, TAG_DOWN, MPI_COMM_WORLD, &reqs[2]);
+    MPI_Irecv(&local_with_halo[static_cast<size_t>(local_rows + R) * N], R * N, MPI_DOUBLE, bottom_rank, TAG_UP, MPI_COMM_WORLD, &reqs[3]);
 
     MPI_Waitall(4, reqs, MPI_STATUSES_IGNORE);
 
+    auto t_comp_start = chrono::high_resolution_clock::now();
+
     conv_2d_local_compute(local_with_halo.data(), local_out.data(), local_rows, N);
+
+    auto t_comp_end = chrono::high_resolution_clock::now();
 
     MPI_Gatherv(local_out.data(), local_rows * N, MPI_DOUBLE,
                 rank == 0 ? output.data() : nullptr, sendcounts.data(), displs.data(), MPI_DOUBLE,
                 0, MPI_COMM_WORLD);
 
-    auto end = chrono::high_resolution_clock::now();
+    auto t_end = chrono::high_resolution_clock::now();
 
     if (rank == 0) {
-        chrono::duration<double, std::milli> duration = end - start;
+        double total_ms = chrono::duration<double, std::milli>(t_end - t_start).count();
+        double compute_ms = chrono::duration<double, std::milli>(t_comp_end - t_comp_start).count();
+        double comm_ms = total_ms - compute_ms;
+
         double checksum = 0.0;
-        for (int i = 0; i < N * N; ++i) {
+        for (size_t i = 0; i < total_elems; ++i) {
             checksum += output[i];
         }
 
-        cout << "Waktu Konvolusi (MPI C++ " << size << " Proses): " << duration.count() << " ms\n";
+        cout << "Waktu Konvolusi (MPI C++ " << size << " Proses): " << total_ms
+             << " ms (Comm: " << comm_ms << " ms, Compute: " << compute_ms << " ms)\n";
         cout << fixed << setprecision(6);
         cout << "Checksum: " << checksum << "\n";
         cout << "[HASIL] Program: Konvolusi | Tipe: MPI C++ | P: " << size
-             << " | N: " << N << " | Waktu: " << duration.count() << " ms | Checksum: " << checksum << "\n";
+             << " | N: " << N << " | Waktu: " << total_ms
+             << " ms | Comm: " << comm_ms << " ms | Compute: " << compute_ms
+             << " ms | Checksum: " << checksum << "\n";
     }
 
     MPI_Finalize();

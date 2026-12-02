@@ -10,7 +10,10 @@ const KERNEL: [[f64; 5]; 5] = [
 ];
 
 fn main() {
-    let n = 4096;
+    let n: usize = std::env::args()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(8192);
     let r: usize = 2;
     let mut input = vec![0.0f64; n * n];
     let mut output = vec![0.0f64; n * n];
@@ -123,7 +126,7 @@ fn main() {
     println!("Waktu Konvolusi (Sekuensial Rust): {:.2} ms", ms);
     println!("Checksum: {:.6}", checksum);
     println!(
-        "[HASIL] Program: Konvolusi | Tipe: Sekuensial Rust | N: {} | Waktu: {:.3} ms | Checksum: {:.6}",
-        n, ms, checksum
+        "[HASIL] Program: Konvolusi | Tipe: Sekuensial Rust | N: {} | Waktu: {:.3} ms | Comm: 0.000 ms | Compute: {:.3} ms | Checksum: {:.6}",
+        n, ms, ms, checksum
     );
 }

@@ -19,7 +19,10 @@ fn main() {
     let size = world.size();
     let rank = world.rank();
 
-    let n: usize = 4096;
+    let n: usize = std::env::args()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(8192);
     let r: usize = 2; // Radius halo 2 baris (kernel 5x5)
 
     // Distribusi baris dinamis
@@ -106,6 +109,7 @@ fn main() {
     });
 
     // 3. Komputasi Konvolusi 2D pada data lokal
+    let comp_start = Instant::now();
     #[cfg(feature = "explicitsimd")]
     {
         for r_idx in 0..local_rows {
@@ -182,6 +186,7 @@ fn main() {
         }
     }
     black_box(&local_out);
+    let comp_elapsed = comp_start.elapsed();
 
     // 4. Pengumpulan kembali hasil konvolusi ke root
     if rank == 0 {
@@ -199,11 +204,16 @@ fn main() {
         black_box(checksum);
 
         let ms = elapsed.as_secs_f64() * 1000.0;
-        println!("Waktu Konvolusi (MPI Rust {} Proses): {:.2} ms", size, ms);
+        let compute_ms = comp_elapsed.as_secs_f64() * 1000.0;
+        let comm_ms = ms - compute_ms;
+        println!(
+            "Waktu Konvolusi (MPI Rust {} Proses): {:.2} ms (Comm: {:.2} ms, Compute: {:.2} ms)",
+            size, ms, comm_ms, compute_ms
+        );
         println!("Checksum: {:.6}", checksum);
         println!(
-            "[HASIL] Program: Konvolusi | Tipe: MPI Rust | P: {} | N: {} | Waktu: {:.3} ms | Checksum: {:.6}",
-            size, n, ms, checksum
+            "[HASIL] Program: Konvolusi | Tipe: MPI Rust | P: {} | N: {} | Waktu: {:.3} ms | Comm: {:.3} ms | Compute: {:.3} ms | Checksum: {:.6}",
+            size, n, ms, comm_ms, compute_ms, checksum
         );
     } else {
         root.gather_varcount_into(&local_out[..]);

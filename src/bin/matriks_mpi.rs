@@ -4,13 +4,18 @@ use mpi::Count;
 use std::hint::black_box;
 use std::time::Instant;
 
+const BLOCK_SIZE: usize = 64;
+
 fn main() {
     let universe = mpi::initialize().unwrap();
     let world = universe.world();
     let size = world.size();
     let rank = world.rank();
 
-    let n: usize = 2048;
+    let n: usize = std::env::args()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(4096);
 
     // Distribusi baris dinamis
     let base_rows = (n / size as usize) as Count;
@@ -63,17 +68,27 @@ fn main() {
         root.scatter_varcount_into(&mut local_a[..]);
     }
 
-    // 3. Komputasi loop i-k-j lokal
+    // 3. Komputasi loop i-k-j lokal dengan cache-tiling
+    let comp_start = Instant::now();
     #[cfg(feature = "explicitsimd")]
     {
-        for i in 0..local_rows {
-            let (_, c_rest) = local_c.split_at_mut(i * n);
-            let c_row = &mut c_rest[0..n];
-            for k in 0..n {
-                let r = local_a[i * n + k];
-                let b_row = &b[k * n..(k + 1) * n];
-                for (c_elem, &b_elem) in c_row.iter_mut().zip(b_row.iter()) {
-                    *c_elem += r * b_elem;
+        for ii in (0..local_rows).step_by(BLOCK_SIZE) {
+            let i_end = (ii + BLOCK_SIZE).min(local_rows);
+            for kk in (0..n).step_by(BLOCK_SIZE) {
+                let k_end = (kk + BLOCK_SIZE).min(n);
+                for jj in (0..n).step_by(BLOCK_SIZE) {
+                    let j_end = (jj + BLOCK_SIZE).min(n);
+                    for i in ii..i_end {
+                        let (_, c_rest) = local_c.split_at_mut(i * n);
+                        let c_tile = &mut c_rest[jj..j_end];
+                        for k in kk..k_end {
+                            let r = local_a[i * n + k];
+                            let b_tile = &b[k * n + jj..k * n + j_end];
+                            for (c_elem, &b_elem) in c_tile.iter_mut().zip(b_tile.iter()) {
+                                *c_elem += r * b_elem;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -81,16 +96,26 @@ fn main() {
 
     #[cfg(not(feature = "explicitsimd"))]
     {
-        for i in 0..local_rows {
-            for k in 0..n {
-                let r = local_a[i * n + k];
-                for j in 0..n {
-                    local_c[i * n + j] += r * b[k * n + j];
+        for ii in (0..local_rows).step_by(BLOCK_SIZE) {
+            let i_end = (ii + BLOCK_SIZE).min(local_rows);
+            for kk in (0..n).step_by(BLOCK_SIZE) {
+                let k_end = (kk + BLOCK_SIZE).min(n);
+                for jj in (0..n).step_by(BLOCK_SIZE) {
+                    let j_end = (jj + BLOCK_SIZE).min(n);
+                    for i in ii..i_end {
+                        for k in kk..k_end {
+                            let r = local_a[i * n + k];
+                            for j in jj..j_end {
+                                local_c[i * n + j] += r * b[k * n + j];
+                            }
+                        }
+                    }
                 }
             }
         }
     }
     black_box(&local_c);
+    let comp_elapsed = comp_start.elapsed();
 
     // 4. Gather baris matriks C
     if rank == 0 {
@@ -108,11 +133,16 @@ fn main() {
         black_box(checksum);
 
         let ms = elapsed.as_secs_f64() * 1000.0;
-        println!("Waktu Matriks (MPI Rust {} Proses): {:.2} ms", size, ms);
+        let compute_ms = comp_elapsed.as_secs_f64() * 1000.0;
+        let comm_ms = ms - compute_ms;
+        println!(
+            "Waktu Matriks (MPI Rust {} Proses): {:.2} ms (Comm: {:.2} ms, Compute: {:.2} ms)",
+            size, ms, comm_ms, compute_ms
+        );
         println!("Checksum: {:.1}", checksum);
         println!(
-            "[HASIL] Program: Matriks | Tipe: MPI Rust | P: {} | N: {} | Waktu: {:.3} ms | Checksum: {:.1}",
-            size, n, ms, checksum
+            "[HASIL] Program: Matriks | Tipe: MPI Rust | P: {} | N: {} | Waktu: {:.3} ms | Comm: {:.3} ms | Compute: {:.3} ms | Checksum: {:.1}",
+            size, n, ms, comm_ms, compute_ms, checksum
         );
     } else {
         root.gather_varcount_into(&local_c[..]);

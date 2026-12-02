@@ -28,6 +28,9 @@ plt.rcParams['grid.color'] = '#cccccc'
 plt.rcParams['grid.linestyle'] = '--'
 plt.rcParams['grid.alpha'] = 0.6
 
+PHYSICAL_CORES = 10
+LOGICAL_THREADS = 12
+
 def load_and_process_data():
     if not os.path.exists(INPUT_CSV):
         print(f"[ERROR] File {INPUT_CSV} tidak ditemukan!")
@@ -35,16 +38,31 @@ def load_and_process_data():
 
     df = pd.read_csv(INPUT_CSV)
     print(f"[INFO] Membaca {len(df)} baris data pengujian mentah.")
+    if df.empty:
+        print("[ERROR] hasil_benchmark.csv masih kosong (0 baris). Pastikan ./scripts/benchmark.sh selesai tanpa error.")
+        sys.exit(1)
 
     # Agregasi Statistik Median dari 5x pengulangan
-    summary = df.groupby(['algorithm', 'language', 'mode', 'p', 'simd_mode']).agg(
-        time_median_ms=('time_ms', 'median'),
-        time_mean_ms=('time_ms', 'mean'),
-        time_std_ms=('time_ms', 'std'),
-        time_min_ms=('time_ms', 'min'),
-        time_max_ms=('time_ms', 'max'),
-        checksum=('checksum', 'first')
-    ).reset_index()
+    agg_dict = {
+        'time_median_ms': ('time_ms', 'median'),
+        'time_mean_ms': ('time_ms', 'mean'),
+        'time_std_ms': ('time_ms', 'std'),
+        'time_min_ms': ('time_ms', 'min'),
+        'time_max_ms': ('time_ms', 'max'),
+        'checksum': ('checksum', 'first'),
+    }
+    if 'comm_ms' in df.columns and 'compute_ms' in df.columns:
+        agg_dict['comm_median_ms'] = ('comm_ms', 'median')
+        agg_dict['compute_median_ms'] = ('compute_ms', 'median')
+
+    summary = df.groupby(['algorithm', 'language', 'mode', 'p', 'simd_mode']).agg(**agg_dict).reset_index()
+
+    if 'comm_median_ms' in summary.columns:
+        summary['comm_pct'] = np.where(
+            summary['time_median_ms'] > 0,
+            (summary['comm_median_ms'] / summary['time_median_ms'] * 100.0).round(2),
+            0.0,
+        )
 
     # Dapatkan waktu dasar sekuensial (T_seq) untuk setiap algoritma, bahasa, dan variasi SIMD
     seq_map = {}
@@ -81,7 +99,7 @@ def plot_01_cpp_vs_rust(df):
     fig, axes = plt.subplots(1, 2, figsize=(14, 5.5), dpi=300)
 
     # Filter data: Autosimd (atau none untuk vektor) pada variasi proses MPI
-    procs = [1, 2, 4, 8, 16, 32]
+    procs = sorted(df[df['mode'] == 'mpi']['p'].unique().tolist())
     colors_cpp = {'matriks': '#1f77b4', 'konvolusi': '#2ca02c', 'vektor': '#d62728'}
     colors_rust = {'matriks': '#aec7e8', 'konvolusi': '#98df8a', 'vektor': '#ff9896'}
 
@@ -127,7 +145,8 @@ def plot_01_cpp_vs_rust(df):
 
     # Garis Ideal Linear
     ax2.plot(procs, procs, 'k:', label="Ideal Linear", alpha=0.7)
-    ax2.axvline(x=8, color='#888888', linestyle='-.', alpha=0.8, label="Physical Core Limit (p=8)")
+    ax2.axvline(x=PHYSICAL_CORES, color='#888888', linestyle='-.', alpha=0.8,
+                label=f"Physical Core Limit (p={PHYSICAL_CORES})")
 
     ax2.set_title("(b) Speedup Relatif C++ vs. Rust", fontsize=12, fontweight='bold', pad=10)
     ax2.set_xlabel("Jumlah Proses MPI (p)", fontsize=11)
@@ -147,7 +166,7 @@ def plot_01_cpp_vs_rust(df):
 def plot_02_perbandingan_algoritma(df):
     """Plot 2: Perbandingan Karakteristik Tiga Algoritma (Memory-bound vs Stencil vs Compute-bound)."""
     fig, axes = plt.subplots(1, 2, figsize=(14, 5.5), dpi=300)
-    procs = [1, 2, 4, 8, 16, 32]
+    procs = sorted(df[df['mode'] == 'mpi']['p'].unique().tolist())
 
     # Kita evaluasi pada C++ (autosimd / none)
     algs = {
@@ -168,7 +187,8 @@ def plot_02_perbandingan_algoritma(df):
 
     # Ideal lines
     ax1.plot(procs, procs, 'k:', label="Ideal Linear (S=p)", alpha=0.7)
-    ax1.axvline(x=8, color='#888888', linestyle='-.', alpha=0.8, label="Physical Core Limit (p=8)")
+    ax1.axvline(x=PHYSICAL_CORES, color='#888888', linestyle='-.', alpha=0.8,
+                label=f"Physical Core Limit (p={PHYSICAL_CORES})")
 
     ax1.set_title("(a) Kurva Speedup Berdasarkan Kelas Komputasi", fontsize=12, fontweight='bold', pad=10)
     ax1.set_xlabel("Jumlah Proses MPI (p)", fontsize=11)
@@ -180,7 +200,8 @@ def plot_02_perbandingan_algoritma(df):
     ax1.legend(frameon=True, facecolor='white', framealpha=0.9)
 
     ax2.axhline(y=100, color='k', linestyle=':', label="Efisiensi Ideal (100%)", alpha=0.7)
-    ax2.axvline(x=8, color='#888888', linestyle='-.', alpha=0.8, label="Physical Core Limit (p=8)")
+    ax2.axvline(x=PHYSICAL_CORES, color='#888888', linestyle='-.', alpha=0.8,
+                label=f"Physical Core Limit (p={PHYSICAL_CORES})")
     ax2.set_title("(b) Efisiensi Paralel (%): Skalabilitas Kuat", fontsize=12, fontweight='bold', pad=10)
     ax2.set_xlabel("Jumlah Proses MPI (p)", fontsize=11)
     ax2.set_ylabel("Efisiensi Paralel (%)", fontsize=11)
@@ -199,7 +220,8 @@ def plot_02_perbandingan_algoritma(df):
 def plot_03_oversubscription(df):
     """Plot 3: Analisis Perilaku Oversubscription (p > physical core limit)."""
     fig, axes = plt.subplots(1, 2, figsize=(14, 5.5), dpi=300)
-    procs = [1, 2, 4, 8, 16, 32]
+    procs = sorted(df[df['mode'] == 'mpi']['p'].unique().tolist())
+    max_p = max(procs)
 
     # Kita fokuskan pada Perkalian Matriks C++ dan Rust
     sub_cpp = df[(df['algorithm'] == 'matriks') & (df['language'] == 'cpp') & 
@@ -209,7 +231,7 @@ def plot_03_oversubscription(df):
 
     # Subplot A: Speedup & Daerah Saturasi
     ax1 = axes[0]
-    ax1.axvspan(8, 32, color='#ffe6e6', alpha=0.6, label="Daerah Oversubscription (p > Core Fisik)")
+    ax1.axvspan(PHYSICAL_CORES, max_p, color='#ffe6e6', alpha=0.6, label="Daerah Oversubscription (p > Core Fisik)")
     ax1.plot(procs, procs, 'k:', label="Ideal Linear", alpha=0.7)
 
     if not sub_cpp.empty:
@@ -217,7 +239,7 @@ def plot_03_oversubscription(df):
     if not sub_rust.empty:
         ax1.plot(sub_rust['p'], sub_rust['speedup'], marker='s', color='#ff7f0e', linewidth=2.5, linestyle='--', label="Matriks Rust")
 
-    ax1.axvline(x=8, color='#d62728', linestyle='--', linewidth=1.5, label="Batas Core Fisik (8 Core)")
+    ax1.axvline(x=PHYSICAL_CORES, color='#d62728', linestyle='--', linewidth=1.5, label=f"Batas Core Fisik ({PHYSICAL_CORES} Core)")
     ax1.set_title("(a) Speedup vs. Kapasitas Core Fisik", fontsize=12, fontweight='bold', pad=10)
     ax1.set_xlabel("Jumlah Proses MPI (p)", fontsize=11)
     ax1.set_ylabel("Speedup (Sp)", fontsize=11)
@@ -229,13 +251,13 @@ def plot_03_oversubscription(df):
 
     # Subplot B: Penurunan Drastis Efisiensi Paralel
     ax2 = axes[1]
-    ax2.axvspan(8, 32, color='#ffe6e6', alpha=0.6, label="Daerah Oversubscription")
+    ax2.axvspan(PHYSICAL_CORES, max_p, color='#ffe6e6', alpha=0.6, label="Daerah Oversubscription")
     if not sub_cpp.empty:
         ax2.plot(sub_cpp['p'], sub_cpp['efficiency_pct'], marker='o', color='#1f77b4', linewidth=2.5, label="Efisiensi C++")
     if not sub_rust.empty:
         ax2.plot(sub_rust['p'], sub_rust['efficiency_pct'], marker='s', color='#ff7f0e', linewidth=2.5, linestyle='--', label="Efisiensi Rust")
 
-    ax2.axvline(x=8, color='#d62728', linestyle='--', linewidth=1.5, label="Batas Core Fisik (8 Core)")
+    ax2.axvline(x=PHYSICAL_CORES, color='#d62728', linestyle='--', linewidth=1.5, label=f"Batas Core Fisik ({PHYSICAL_CORES} Core)")
     ax2.set_title("(b) Penurunan Efisiensi Akibat Context Switching", fontsize=12, fontweight='bold', pad=10)
     ax2.set_xlabel("Jumlah Proses MPI (p)", fontsize=11)
     ax2.set_ylabel("Efisiensi Paralel (%)", fontsize=11)
@@ -285,7 +307,7 @@ def plot_04_akselerasi_simd(df):
     ax1.bar(x + 0.5*width, rust_seq, width, label='Rust Sekuensial', color='#ff7f0e')
     ax1.bar(x + 1.5*width, rust_mpi, width, label='Rust MPI (p=4)', color='#ffbb78')
 
-    ax1.set_title("(a) Pengaruh SIMD pada Perkalian Matriks (N=2048)", fontsize=12, fontweight='bold', pad=10)
+    ax1.set_title("(a) Pengaruh SIMD pada Perkalian Matriks (N=4096)", fontsize=12, fontweight='bold', pad=10)
     ax1.set_xticks(x)
     ax1.set_xticklabels(display_labels, fontsize=10)
     ax1.set_ylabel("Waktu Eksekusi Median (ms)", fontsize=11)
@@ -316,7 +338,7 @@ def plot_04_akselerasi_simd(df):
     ax2.bar(x + 0.5*width, k_rust_seq, width, label='Rust Sekuensial', color='#9467bd')
     ax2.bar(x + 1.5*width, k_rust_mpi, width, label='Rust MPI (p=4)', color='#c5b0d5')
 
-    ax2.set_title("(b) Pengaruh SIMD pada Konvolusi 2D (N=4096)", fontsize=12, fontweight='bold', pad=10)
+    ax2.set_title("(b) Pengaruh SIMD pada Konvolusi 2D (N=8192)", fontsize=12, fontweight='bold', pad=10)
     ax2.set_xticks(x)
     ax2.set_xticklabels(display_labels, fontsize=10)
     ax2.set_ylabel("Waktu Eksekusi Median (ms)", fontsize=11)

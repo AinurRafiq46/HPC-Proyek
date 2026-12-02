@@ -2,6 +2,7 @@
 #include <vector>
 #include <chrono>
 #include <iomanip>
+#include <cstdlib>
 #include <mpi.h>
 
 using namespace std;
@@ -12,7 +13,7 @@ int main(int argc, char** argv) {
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &size);
 
-    const int N = 200000000;
+    const int N = (argc > 1) ? atoi(argv[1]) : 200000000;
 
     // Hitung pembagian chunk untuk setiap proses
     vector<int> sendcounts(size);
@@ -28,17 +29,16 @@ int main(int argc, char** argv) {
 
     int local_N = sendcounts[rank];
 
-    vector<double> A, B, C;
-    vector<double> local_A(local_N), local_B(local_N), local_C(local_N, 0.0);
+    vector<double> A, B;
+    vector<double> local_A(local_N), local_B(local_N);
 
     if (rank == 0) {
         A.assign(N, 1.0);
         B.assign(N, 2.0);
-        C.resize(N, 0.0);
     }
 
     MPI_Barrier(MPI_COMM_WORLD);
-    auto start = chrono::high_resolution_clock::now();
+    auto t_start = chrono::high_resolution_clock::now();
 
     // Distribusi data dengan MPI_Scatterv
     MPI_Scatterv(rank == 0 ? A.data() : nullptr, sendcounts.data(), displs.data(), MPI_DOUBLE,
@@ -46,29 +46,39 @@ int main(int argc, char** argv) {
     MPI_Scatterv(rank == 0 ? B.data() : nullptr, sendcounts.data(), displs.data(), MPI_DOUBLE,
                  local_B.data(), local_N, MPI_DOUBLE, 0, MPI_COMM_WORLD);
 
+    auto t_comp_start = chrono::high_resolution_clock::now();
+
     for (int i = 0; i < local_N; ++i) {
-        local_C[i] = local_A[i] + local_B[i];
+        local_A[i] = local_A[i] + local_B[i];
     }
 
-    // Kumpulkan kembali hasil komputasi dengan MPI_Gatherv
-    MPI_Gatherv(local_C.data(), local_N, MPI_DOUBLE,
-                rank == 0 ? C.data() : nullptr, sendcounts.data(), displs.data(), MPI_DOUBLE,
+    auto t_comp_end = chrono::high_resolution_clock::now();
+
+    // Kumpulkan kembali hasil komputasi dengan MPI_Gatherv (reuse A sebagai buffer hasil C untuk hemat RAM)
+    MPI_Gatherv(local_A.data(), local_N, MPI_DOUBLE,
+                rank == 0 ? A.data() : nullptr, sendcounts.data(), displs.data(), MPI_DOUBLE,
                 0, MPI_COMM_WORLD);
 
-    auto end = chrono::high_resolution_clock::now();
+    auto t_end = chrono::high_resolution_clock::now();
 
     if (rank == 0) {
-        chrono::duration<double, std::milli> duration = end - start;
+        double total_ms = chrono::duration<double, std::milli>(t_end - t_start).count();
+        double compute_ms = chrono::duration<double, std::milli>(t_comp_end - t_comp_start).count();
+        double comm_ms = total_ms - compute_ms;
+
         double checksum = 0.0;
         for (int i = 0; i < N; ++i) {
-            checksum += C[i];
+            checksum += A[i];
         }
 
-        cout << "Waktu Vektor (MPI C++ " << size << " Proses): " << duration.count() << " ms\n";
+        cout << "Waktu Vektor (MPI C++ " << size << " Proses): " << total_ms
+             << " ms (Comm: " << comm_ms << " ms, Compute: " << compute_ms << " ms)\n";
         cout << fixed << setprecision(1);
         cout << "Checksum: " << checksum << "\n";
         cout << "[HASIL] Program: Vektor | Tipe: MPI C++ | P: " << size 
-             << " | N: " << N << " | Waktu: " << duration.count() << " ms | Checksum: " << checksum << "\n";
+             << " | N: " << N << " | Waktu: " << total_ms
+             << " ms | Comm: " << comm_ms << " ms | Compute: " << compute_ms
+             << " ms | Checksum: " << checksum << "\n";
     }
 
     MPI_Finalize();
