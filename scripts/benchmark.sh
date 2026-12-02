@@ -21,17 +21,28 @@ echo "Waktu Mulai: $(date)"
 
 # 1. Catat Informasi Perangkat Keras dan Lingkungan Eksekusi
 echo "[INFO] Mengumpulkan metadata perangkat keras..."
+VEKTOR_N=200000000
+
 if [ "$(uname -s)" = "Darwin" ]; then
     CPU_MODEL=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo "N/A")
-    PHYS_CORES=$(sysctl -n hw.physicalcpu 2>/dev/null || echo "N/A")
-    LOG_THREADS=$(sysctl -n hw.logicalcpu 2>/dev/null || echo "N/A")
+    PHYS_CORES=$(sysctl -n hw.physicalcpu 2>/dev/null || echo "8")
+    LOG_THREADS=$(sysctl -n hw.logicalcpu 2>/dev/null || echo "8")
     RAM_CAP=$(sysctl -n hw.memsize 2>/dev/null | awk '{printf "%.1f GB", $1/1024/1024/1024}')
     SIMD_INFO=$(sysctl -a 2>/dev/null | grep -i "advsimd\|neon\|avx" | head -n 5 | tr '\n' ' ')
 else
-    CPU_MODEL=$(lscpu | grep "Model name" | cut -d: -f2 | xargs)
-    PHYS_CORES=$(lscpu | grep "Core(s) per socket" | cut -d: -f2 | xargs)
+    CPU_MODEL=$(LC_ALL=C lscpu | grep "Model name" | cut -d: -f2 | xargs)
+    PHYS_CORES=$(LC_ALL=C lscpu | grep "Core(s) per socket" | cut -d: -f2 | xargs)
+    # Deteksi khusus CPU Hybrid Intel Core i7-13700H di WSL2 (6 P-Core + 8 E-Core = 14 Physical Core)
+    if [[ "$CPU_MODEL" == *"i7-13700H"* ]]; then
+        PHYS_CORES=14
+    fi
     LOG_THREADS=$(nproc)
-    RAM_CAP=$(free -h | awk '/^Mem:/ {print $2}')
+    RAM_CAP=$(LC_ALL=C free -h | awk '/^Mem:/ {print $2}')
+    RAM_MB=$(LC_ALL=C free -m | awk '/^Mem:/ {print $2}')
+    if [ -n "$RAM_MB" ] && [ "$RAM_MB" -lt 10000 ]; then
+        VEKTOR_N=100000000
+        echo "[INFO] Total RAM WSL2 (${RAM_MB} MB < 10000 MB): set VEKTOR_N=${VEKTOR_N} (anti-swap)"
+    fi
     SIMD_INFO=$(grep -m1 "^flags" /proc/cpuinfo | tr ' ' '\n' | grep -E "^(sse4_2|avx|avx2|fma|avx512f)$" | tr '\n' ' ')
 fi
 
@@ -75,36 +86,31 @@ echo "timestamp,algorithm,language,mode,p,simd_mode,run_idx,time_ms,comm_ms,comp
 echo "----------------------------------------------------------------------"
 echo "[TAHAP KOMPILASI] Mengompilasi seluruh program C++ dan Rust..."
 
-CXX_BIN="${CXX:-g++}"
-if ! command -v "$CXX_BIN" >/dev/null 2>&1; then
-    CXX_BIN="clang++"
-fi
-
 if mpic++ --version 2>&1 | grep -qi "clang"; then
-    NO_SIMD_FLAGS="-O3 -fno-vectorize -fno-slp-vectorize"
+    NO_SIMD_FLAGS=(-O3 -fno-vectorize -fno-slp-vectorize)
 else
-    NO_SIMD_FLAGS="-O3 -fno-tree-vectorize -fno-tree-slp-vectorize"
+    NO_SIMD_FLAGS=(-O3 -fno-tree-vectorize -fno-tree-slp-vectorize)
 fi
 
 # Vektor C++
-"$CXX_BIN" -O3 -march=native -ffp-contract=fast vektor.cpp -o "$BIN_DIR/vektor_cpp_seq"
+mpic++ -O3 -march=native -ffp-contract=fast vektor.cpp -o "$BIN_DIR/vektor_cpp_seq"
 mpic++ -O3 -march=native -ffp-contract=fast vektor_mpi.cpp -o "$BIN_DIR/vektor_cpp_mpi"
 
 # Matriks C++ (nosimd, autosimd, explicitsimd)
-mpic++ $NO_SIMD_FLAGS matriks.cpp -o "$BIN_DIR/matriks_cpp_seq_nosimd"
+mpic++ "${NO_SIMD_FLAGS[@]}" matriks.cpp -o "$BIN_DIR/matriks_cpp_seq_nosimd"
 mpic++ -O3 -march=native -ffp-contract=fast matriks.cpp -o "$BIN_DIR/matriks_cpp_seq_autosimd"
 mpic++ -O3 -march=native -ffp-contract=fast -DEXPLICIT_SIMD=1 matriks.cpp -o "$BIN_DIR/matriks_cpp_seq_explicitsimd"
 
-mpic++ $NO_SIMD_FLAGS matriks_mpi.cpp -o "$BIN_DIR/matriks_cpp_mpi_nosimd"
+mpic++ "${NO_SIMD_FLAGS[@]}" matriks_mpi.cpp -o "$BIN_DIR/matriks_cpp_mpi_nosimd"
 mpic++ -O3 -march=native -ffp-contract=fast matriks_mpi.cpp -o "$BIN_DIR/matriks_cpp_mpi_autosimd"
 mpic++ -O3 -march=native -ffp-contract=fast -DEXPLICIT_SIMD=1 matriks_mpi.cpp -o "$BIN_DIR/matriks_cpp_mpi_explicitsimd"
 
 # Konvolusi C++ (nosimd, autosimd, explicitsimd)
-mpic++ $NO_SIMD_FLAGS konvolusi.cpp -o "$BIN_DIR/konvolusi_cpp_seq_nosimd"
+mpic++ "${NO_SIMD_FLAGS[@]}" konvolusi.cpp -o "$BIN_DIR/konvolusi_cpp_seq_nosimd"
 mpic++ -O3 -march=native -ffp-contract=fast konvolusi.cpp -o "$BIN_DIR/konvolusi_cpp_seq_autosimd"
 mpic++ -O3 -march=native -ffp-contract=fast -DEXPLICIT_SIMD=1 konvolusi.cpp -o "$BIN_DIR/konvolusi_cpp_seq_explicitsimd"
 
-mpic++ $NO_SIMD_FLAGS konvolusi_mpi.cpp -o "$BIN_DIR/konvolusi_cpp_mpi_nosimd"
+mpic++ "${NO_SIMD_FLAGS[@]}" konvolusi_mpi.cpp -o "$BIN_DIR/konvolusi_cpp_mpi_nosimd"
 mpic++ -O3 -march=native -ffp-contract=fast konvolusi_mpi.cpp -o "$BIN_DIR/konvolusi_cpp_mpi_autosimd"
 mpic++ -O3 -march=native -ffp-contract=fast -DEXPLICIT_SIMD=1 konvolusi_mpi.cpp -o "$BIN_DIR/konvolusi_cpp_mpi_explicitsimd"
 
@@ -165,7 +171,7 @@ run_test() {
         echo "Output mentah: $output"
         exit 1
     fi
-    
+
     local time_ms
     time_ms=$(echo "$output" | grep "\[HASIL\]" | sed -E 's/.*Waktu: ([0-9.]+) ms.*/\1/')
     local comm_ms
@@ -187,41 +193,46 @@ run_test() {
 }
 
 REPS=5
-MPI_PROCS=(1 2 4 8 10 12 16)
+if [ -n "$LOG_THREADS" ] && [ "$LOG_THREADS" -ge 16 ] 2>/dev/null; then
+    MPI_PROCS=(1 2 4 6 8 12 14 20 24)
+else
+    MPI_PROCS=(1 2 4 8 12 16)
+fi
 SIMD_MODES=("nosimd" "autosimd" "explicitsimd")
 
 echo "----------------------------------------------------------------------"
 echo "[EKSEKUSI BENCHMARK] Pengulangan: $REPS kali per konfigurasi"
+echo "[KONFIGURASI PROSES] MPI_PROCS=(${MPI_PROCS[*]})"
 echo "----------------------------------------------------------------------"
 
-# 1. Penjumlahan Vektor (N = 200 Juta)
-echo "=== PENJUMALAHAN VEKTOR (N = 200.000.000) ==="
+# 1. Penjumlahan Vektor
+echo "=== PENJUMLAHAN VEKTOR (N = $VEKTOR_N) ==="
 for run in $(seq 1 $REPS); do
-    run_test "vektor" "cpp" "sekuensial" 1 "none" "$run" "$BIN_DIR/vektor_cpp_seq"
-    run_test "vektor" "rust" "sekuensial" 1 "none" "$run" "$BIN_DIR/vektor_rust_seq"
+    run_test "vektor" "cpp" "sekuensial" 1 "none" "$run" "$BIN_DIR/vektor_cpp_seq $VEKTOR_N"
+    run_test "vektor" "rust" "sekuensial" 1 "none" "$run" "$BIN_DIR/vektor_rust_seq $VEKTOR_N"
 done
 
 for p in "${MPI_PROCS[@]}"; do
     for run in $(seq 1 $REPS); do
-        run_test "vektor" "cpp" "mpi" "$p" "none" "$run" "mpirun --oversubscribe -np $p $BIN_DIR/vektor_cpp_mpi"
-        run_test "vektor" "rust" "mpi" "$p" "none" "$run" "mpirun --oversubscribe -np $p $BIN_DIR/vektor_rust_mpi"
+        run_test "vektor" "cpp" "mpi" "$p" "none" "$run" "mpirun --oversubscribe -np $p $BIN_DIR/vektor_cpp_mpi $VEKTOR_N"
+        run_test "vektor" "rust" "mpi" "$p" "none" "$run" "mpirun --oversubscribe -np $p $BIN_DIR/vektor_rust_mpi $VEKTOR_N"
     done
 done
 
-# 2. Konvolusi 2D (N = 8192, K = 5)
-echo "=== KONVOLUSI 2D (N = 8192, Kernel 5x5) ==="
+# 2. Konvolusi 2D (N = 4096, Kernel 5x5, 30 Iterasi)
+echo "=== KONVOLUSI 2D (N = 4096, Kernel 5x5, 30 Iterasi) ==="
 for simd in "${SIMD_MODES[@]}"; do
     for run in $(seq 1 $REPS); do
-        run_test "konvolusi" "cpp" "sekuensial" 1 "$simd" "$run" "$BIN_DIR/konvolusi_cpp_seq_$simd"
-        run_test "konvolusi" "rust" "sekuensial" 1 "$simd" "$run" "$BIN_DIR/konvolusi_rust_seq_$simd"
+        run_test "konvolusi" "cpp" "sekuensial" 1 "$simd" "$run" "$BIN_DIR/konvolusi_cpp_seq_$simd 4096 30"
+        run_test "konvolusi" "rust" "sekuensial" 1 "$simd" "$run" "$BIN_DIR/konvolusi_rust_seq_$simd 4096 30"
     done
 done
 
 for p in "${MPI_PROCS[@]}"; do
     for simd in "${SIMD_MODES[@]}"; do
         for run in $(seq 1 $REPS); do
-            run_test "konvolusi" "cpp" "mpi" "$p" "$simd" "$run" "mpirun --oversubscribe -np $p $BIN_DIR/konvolusi_cpp_mpi_$simd"
-            run_test "konvolusi" "rust" "mpi" "$p" "$simd" "$run" "mpirun --oversubscribe -np $p $BIN_DIR/konvolusi_rust_mpi_$simd"
+            run_test "konvolusi" "cpp" "mpi" "$p" "$simd" "$run" "mpirun --oversubscribe -np $p $BIN_DIR/konvolusi_cpp_mpi_$simd 4096 30"
+            run_test "konvolusi" "rust" "mpi" "$p" "$simd" "$run" "mpirun --oversubscribe -np $p $BIN_DIR/konvolusi_rust_mpi_$simd 4096 30"
         done
     done
 done
@@ -230,17 +241,19 @@ done
 echo "=== PERKALIAN MATRIKS (N = 4096) ==="
 for simd in "${SIMD_MODES[@]}"; do
     for run in $(seq 1 $REPS); do
-        run_test "matriks" "cpp" "sekuensial" 1 "$simd" "$run" "$BIN_DIR/matriks_cpp_seq_$simd"
-        run_test "matriks" "rust" "sekuensial" 1 "$simd" "$run" "$BIN_DIR/matriks_rust_seq_$simd"
+        run_test "matriks" "cpp" "sekuensial" 1 "$simd" "$run" "$BIN_DIR/matriks_cpp_seq_$simd 4096"
+        run_test "matriks" "rust" "sekuensial" 1 "$simd" "$run" "$BIN_DIR/matriks_rust_seq_$simd 4096"
     done
+    sleep 1
 done
 
 for p in "${MPI_PROCS[@]}"; do
     for simd in "${SIMD_MODES[@]}"; do
         for run in $(seq 1 $REPS); do
-            run_test "matriks" "cpp" "mpi" "$p" "$simd" "$run" "mpirun --oversubscribe -np $p $BIN_DIR/matriks_cpp_mpi_$simd"
-            run_test "matriks" "rust" "mpi" "$p" "$simd" "$run" "mpirun --oversubscribe -np $p $BIN_DIR/matriks_rust_mpi_$simd"
+            run_test "matriks" "cpp" "mpi" "$p" "$simd" "$run" "mpirun --oversubscribe -np $p $BIN_DIR/matriks_cpp_mpi_$simd 4096"
+            run_test "matriks" "rust" "mpi" "$p" "$simd" "$run" "mpirun --oversubscribe -np $p $BIN_DIR/matriks_rust_mpi_$simd 4096"
         done
+        sleep 1
     done
 done
 

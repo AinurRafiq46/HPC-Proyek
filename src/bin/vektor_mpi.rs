@@ -4,6 +4,18 @@ use mpi::Count;
 use std::hint::black_box;
 use std::time::Instant;
 
+#[inline(never)]
+fn pretouch_memory(buf: &mut [f64]) {
+    for elem in buf.iter_mut().step_by(512) {
+        let v = black_box(*elem);
+        *elem = black_box(v);
+    }
+    if let Some(last) = buf.last_mut() {
+        let v = black_box(*last);
+        *last = black_box(v);
+    }
+}
+
 fn main() {
     let universe = mpi::initialize().unwrap();
     let world = universe.world();
@@ -16,34 +28,40 @@ fn main() {
         .unwrap_or(200_000_000);
 
     // Hitung pembagian chunk untuk setiap proses
-    let base = (n / size as usize) as Count;
-    let rem = (n % size as usize) as Count;
+    let base = n / size as usize;
+    let rem = n % size as usize;
 
     let mut counts = Vec::with_capacity(size as usize);
     let mut displs = Vec::with_capacity(size as usize);
-    let mut offset: Count = 0;
-    for i in 0..size {
+    let mut offset: usize = 0;
+    for i in 0..(size as usize) {
         let count = base + if i < rem { 1 } else { 0 };
-        counts.push(count);
-        displs.push(offset);
+        counts.push(count as Count);
+        displs.push(offset as Count);
         offset += count;
     }
 
     let local_n = counts[rank as usize] as usize;
 
     let mut a = if rank == 0 {
-        vec![1.0f64; n]
+        let mut vec_a = vec![1.0f64; n];
+        pretouch_memory(&mut vec_a);
+        vec_a
     } else {
         vec![]
     };
-    let b = if rank == 0 {
-        vec![2.0f64; n]
+    let mut b = if rank == 0 {
+        let mut vec_b = vec![2.0f64; n];
+        pretouch_memory(&mut vec_b);
+        vec_b
     } else {
         vec![]
     };
 
     let mut local_a = vec![0.0f64; local_n];
     let mut local_b = vec![0.0f64; local_n];
+    pretouch_memory(&mut local_a);
+    pretouch_memory(&mut local_b);
 
     let root = world.process_at_rank(0);
     world.barrier();
@@ -59,10 +77,11 @@ fn main() {
         root.scatter_varcount_into(&mut local_a[..]);
         root.scatter_varcount_into(&mut local_b[..]);
     }
+    let _ = &mut b;
 
     let comp_start = Instant::now();
-    for i in 0..local_n {
-        local_a[i] = local_a[i] + local_b[i];
+    for (la, &lb) in local_a.iter_mut().zip(local_b.iter()) {
+        *la += lb;
     }
     black_box(&local_a);
     let comp_elapsed = comp_start.elapsed();
@@ -82,9 +101,9 @@ fn main() {
 
         let ms = elapsed.as_secs_f64() * 1000.0;
         let compute_ms = comp_elapsed.as_secs_f64() * 1000.0;
-        let comm_ms = ms - compute_ms;
+        let comm_ms = (ms - compute_ms).max(0.0);
         println!(
-            "Waktu Vektor (MPI Rust {} Proses): {:.2} ms (Comm: {:.2} ms, Compute: {:.2} ms)",
+            "Waktu Vektor (MPI Rust {} Proses): {:.3} ms (Comm: {:.3} ms, Compute: {:.3} ms)",
             size, ms, comm_ms, compute_ms
         );
         println!("Checksum: {:.1}", checksum);

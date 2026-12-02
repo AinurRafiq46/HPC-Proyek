@@ -1,17 +1,28 @@
 # Rust build artifacts
 /target
+target/
 Cargo.lock.bak
 
 # C/C++ compiled binaries & object files
 bin_bench/
 *_cpp
 *_mpi
+*_seq
+*_nosimd
+*_autosimd
+*_explicitsimd
 matriks_cpp
 matriks_mpi
+matriks_seq
+matriks_nosimd
+matriks_autosimd
+matriks_explicitsimd
 vektor_cpp
 vektor_mpi
+vektor_seq
 konvolusi_cpp
 konvolusi_mpi
+konvolusi_seq
 test_*
 *.o
 *.so
@@ -20,12 +31,14 @@ test_*
 *.out
 a.out
 
-# Python artifacts
+# Python artifacts & virtual environments
 __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
 .ipynb_checkpoints/
+.venv/
+.venv
 
 # macOS / OS files
 .DS_Store
@@ -33,12 +46,10 @@ __pycache__/
 .Spotlight-V100
 .Trashes
 
-# Editor & temporary files
+# Editor, LSP & temporary files
+.clangd
 *.tmp
 *.swp
 *~
 .vscode/
 .idea/
-
-# Python venv
-.venv
